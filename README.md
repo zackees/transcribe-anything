@@ -28,6 +28,7 @@ flowchart TD
     ROUTER -->|"whisperx"| WX["WhisperX<br/>VAD · wav2vec2 alignment · diarization"]
     ROUTER -->|"sensevoice"| SV["SenseVoice<br/>CJK-optimized"]
     ROUTER -->|"mlx (Apple Silicon)"| MLX["lightning-whisper-mlx<br/>Metal GPU"]
+    ROUTER -->|"parakeet (Apple Silicon)"| PK["Parakeet TDT v3<br/>FluidAudio CLI · CoreML"]
 
     subgraph ISO["each backend gets its own isolated uv venv, built on first run"]
         W
@@ -38,7 +39,7 @@ flowchart TD
         MLX
     end
 
-    W & IFW & XPU & WX & SV & MLX --> OUT["📄 out.txt · out.srt · out.vtt · out.json<br/>🎙️ speaker.json — who said what, when"]
+    W & IFW & XPU & WX & SV & MLX & PK --> OUT["📄 out.txt · out.srt · out.vtt · out.json<br/>🎙️ speaker.json — who said what, when"]
 ```
 
 [![Star History Chart](https://api.star-history.com/svg?repos=zackees/transcribe-anything&type=Date)](https://star-history.com/#zackees/transcribe-anything&Date)
@@ -114,6 +115,28 @@ New isolated-env backend wrapping FunASR's `iic/SenseVoiceSmall` model. **Non-au
 transcribe-anything video.mp4 --device sensevoice
 transcribe-anything video.mp4 --device sensevoice --diarize --language zh
 ```
+
+#### 🍏 `--device parakeet` — NVIDIA Parakeet TDT v3 on Apple Silicon (CoreML)
+
+Runs [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (English plus 24 European languages) on the Neural Engine through the [FluidAudio](https://github.com/FluidInference/FluidAudio) CLI, with word-level timestamps in `out.json` and caption-sized sentences in `out.srt`/`out.vtt`. A 30-minute recording transcribes in about 14 s on an M-series Mac. On the LibriSpeech test sets (long-form, one file per chapter) it scores 2.29% WER on test-clean and 3.84% on test-other.
+
+Parakeet can decode a whole 11-15 s window of clear speech as nothing, depending on where the window is cut, which silently drops sentences from long files. The pinned FluidAudio revision retries those windows itself; on top of that this backend finds word-less stretches that still carry speech energy (including ones hidden under a single over-long word), re-transcribes just those clips, and splices the recovered words in. Each attempt is listed under `backend.gap_repairs` in `out.json`. `out.json` also lists literal `um`/`uh` sounds under `filler_events`.
+
+The backend never downloads an executable. Build the FluidAudio CLI once (macOS 14+, Xcode/Swift 6):
+
+```bash
+git clone https://github.com/FluidInference/FluidAudio.git
+cd FluidAudio
+git checkout 21da845be254c736aa7f02e68e0b5e129f8deb6f
+swift build -c release --product fluidaudiocli
+install -d ~/.local/lib/transcribe-anything
+install -m 755 "$(swift build -c release --show-bin-path)/fluidaudiocli" \
+  ~/.local/lib/transcribe-anything/FluidAudioCLI
+
+transcribe-anything video.mp4 --device parakeet
+```
+
+The CLI is looked up from `TRANSCRIBE_ANYTHING_FLUIDAUDIO_BINARY`, then `fluidaudio` / `FluidAudioCLI` on `PATH`, then `~/.local/lib/transcribe-anything/FluidAudioCLI`. FluidAudio downloads the CoreML model files on first run.
 
 #### 📦 Read-only installs work now
 

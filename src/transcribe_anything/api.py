@@ -9,6 +9,7 @@ Api for using transcribe_anything from python. Allows bulk processing.
 
 import atexit
 import os
+import platform
 import shutil
 import stat
 import subprocess
@@ -78,6 +79,7 @@ class Device(Enum):
     WHISPERX = "whisperx"
     SENSEVOICE = "sensevoice"
     MLX = "mlx"
+    PARAKEET = "parakeet"
 
     def __str__(self) -> str:
         return self.value
@@ -106,6 +108,10 @@ class Device(Enum):
             if sys.platform != "darwin":
                 raise ValueError("MLX is only supported on macOS.")
             return Device.MLX
+        if device == "parakeet":
+            if sys.platform != "darwin" or platform.machine() != "arm64":
+                raise ValueError("Parakeet (FluidAudio/CoreML) is only supported on Apple Silicon macOS.")
+            return Device.PARAKEET
         # Backward compatibility: accept 'mps' as alias for 'mlx'
         if device == "mps":
             if sys.platform != "darwin":
@@ -328,6 +334,10 @@ def transcribe(
             print("#####################################")
             print("####### MAC MLX GPU MODE! ###########")
             print("#####################################")
+        elif device_enum == Device.PARAKEET:
+            print("#####################################")
+            print("####### PARAKEET CoreML MODE! #######")
+            print("#####################################")
         else:
             raise ValueError(f"Unknown device {device}")
         print(f"Using device {device}")
@@ -395,6 +405,16 @@ def transcribe(
                     task=task_str,
                     language=language_str,
                     hugging_face_token=hugging_face_token,
+                    other_args=other_args,
+                )
+            elif device_enum == Device.PARAKEET:
+                from transcribe_anything.parakeet_coreml import run_parakeet_coreml
+
+                run_parakeet_coreml(
+                    input_wav=Path(tmp_wav),
+                    model=model_str,
+                    output_dir=Path(tmpdir),
+                    language=language_str if language_str else None,
                     other_args=other_args,
                 )
             elif device_enum == Device.MLX:

@@ -145,9 +145,11 @@ def parse_arguments() -> argparse.Namespace:
     choices = [None, "cpu", "cuda", "xpu", "insane", "insane-flash", "whisperx", "sensevoice"]
     if platform.system() == "Darwin":
         choices.extend(["mlx", "mps"])  # mps for backward compatibility
+        if platform.machine() == "arm64":
+            choices.append("parakeet")  # FluidAudio/CoreML Parakeet v3, see README
     parser.add_argument(
         "--device",
-        help="device to use for processing, None will auto select CUDA if available or else CPU",
+        help="device to use for processing, None will auto select CUDA if available or else CPU. On Apple Silicon, 'parakeet' runs FluidAudio/CoreML Parakeet v3 (English and 24 European languages, word timestamps).",
         default=None,
         choices=choices,
     )
