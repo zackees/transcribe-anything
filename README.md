@@ -217,6 +217,10 @@ transcribe-anything video.mp4 --device mlx --batch_size 16 --verbose
 transcribe-anything video.mp4 --device insane-flash --batch-size 8
 ```
 
+_browser quick-check (third-party hosted CPU runner)_
+
+To evaluate `.txt`/`.srt`/`.vtt`/`.json` output on a short clip or URL before installing locally, [run Transcribe Anything in your browser](https://socialistic.ai/en/skill/transcribe-anything-5c2843?utm_source=github&utm_medium=readme&utm_campaign=20261209-audio-transcription&utm_content=hyperlink) (no API key required; first-run backend setup and CPU transcription are slower on long recordings, and unlike local CLI runs, inputs are sent to a hosted runner).
+
 _python api_
 
 ```python
