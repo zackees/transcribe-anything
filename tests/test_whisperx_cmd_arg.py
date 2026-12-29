@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 from pathlib import Path
@@ -186,6 +187,8 @@ def test_run_whisperx_uses_isolated_env_and_forwards_backend_args(monkeypatch: p
     other_args = ["--batch_size", "4", "--compute_type", "float16", "--diarize"]
 
     class FakeProc:
+        stdout = io.StringIO()
+
         def poll(self) -> int:
             return 0
 
@@ -240,3 +243,76 @@ def test_run_whisperx_uses_isolated_env_and_forwards_backend_args(monkeypatch: p
     assert other_args == ["--batch_size", "4", "--compute_type", "float16", "--diarize"]
     for filename in ["out.json", "out.srt", "out.vtt", "out.txt"]:
         assert (output_dir / filename).exists()
+
+
+@pytest.mark.parametrize(
+    ("language", "error", "extra", "expected_language"),
+    [
+        ("", "ValueError: No default align-model for language: sw", ["--batch_size", "4", "--highlight_words", "True"], "sw"),
+        ("sw", "ValueError: No default align-model for language: sw", [], "sw"),
+        ("", "", [], "ru"),
+        ("", "RuntimeError: model failed", [], None),
+        ("", "ValueError: No default align-model for language: sw", ["--no_align"], None),
+        ("", "ValueError: No default align-model for language: sw", ["--align_model", "custom"], None),
+    ],
+)
+def test_whisperx_alignment_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, language: str, error: str, extra: list[str], expected_language: str | None) -> None:
+    from transcribe_anything import whisperx
+
+    commands: list[list[str]] = []
+
+    def open_proc(cmd: list[str], **kwargs: Any) -> Any:
+        commands.append(list(cmd))
+        if len(commands) == 1 and error:
+            return SimpleNamespace(stdout=io.StringIO(error + "\n"), wait=lambda: 1)
+        folder = Path(_value_after(cmd, "--output_dir"))
+        payload = {"language": "en", "segments": [{"start": 0.5, "end": 2, "text": " Hello"}]}
+        (folder / "clip.json").write_text(json.dumps(payload), encoding="utf-8")
+        log = "" if error else "2026-10-16 21:06:04 - whisperx.asr - INFO - Detected language: ru (0.95) in first 30s of audio\n"
+        return SimpleNamespace(stdout=io.StringIO(log), wait=lambda: 0)
+
+    monkeypatch.setattr(whisperx, "get_environment", lambda **kw: SimpleNamespace(open_proc=open_proc))
+    monkeypatch.setattr(whisperx.static_ffmpeg, "add_paths", lambda **kw: None)
+    monkeypatch.setattr(whisperx, "_default_device", lambda: "cpu")
+    output = tmp_path / "out"
+
+    def run() -> None:
+        whisperx.run_whisperx(tmp_path / "clip.wav", "tiny", output, "transcribe", language, other_args=extra)
+
+    if expected_language is None:
+        with pytest.raises(OSError):
+            run()
+        assert len(commands) == 1
+        return
+
+    if error:
+        with pytest.warns(UserWarning, match="sw"):
+            run()
+        assert len(commands) == 2
+        assert "--no_align" in commands[1] and "--highlight_words" not in commands[1]
+        if extra:
+            assert _value_after(commands[1], "--batch_size") == "4"
+    else:
+        run()
+        assert len(commands) == 1
+    assert json.loads((output / "out.json").read_text(encoding="utf-8"))["language"] == expected_language
+    assert (output / "out.txt").read_text(encoding="utf-8").strip() == "Hello"
+    assert "00:00:00,500 --> 00:00:02,000" in (output / "out.srt").read_text(encoding="utf-8")
+    assert "Hello" in (output / "out.vtt").read_text(encoding="utf-8")
+
+
+def test_whisperx_failed_retry_propagates(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from transcribe_anything import whisperx
+
+    start = mock.Mock(
+        side_effect=[
+            SimpleNamespace(stdout=io.StringIO("ValueError: No default align-model for language: sw\n"), wait=lambda: 1),
+            SimpleNamespace(stdout=io.StringIO("RuntimeError: transcription failed\n"), wait=lambda: 2),
+        ]
+    )
+    monkeypatch.setattr(whisperx, "get_environment", lambda **kw: SimpleNamespace(open_proc=start))
+    monkeypatch.setattr(whisperx.static_ffmpeg, "add_paths", lambda **kw: None)
+    with pytest.warns(UserWarning, match="sw"), pytest.raises(OSError, match="exit code 2"):
+        whisperx.run_whisperx(tmp_path / "clip.wav", "tiny", tmp_path, "transcribe", "", other_args=["--device", "cpu"])
+    assert start.call_count == 2
+    assert not (tmp_path / "out.json").exists()

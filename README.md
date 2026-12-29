@@ -106,6 +106,8 @@ transcribe-anything video.mp4 --device whisperx --diarize --hf_token <hf_xxxx>
 
 Supports `--compute_type`, `--min_speakers` / `--max_speakers`, `--align_model`, `--no_align`, `--highlight_words`, `--vad_method`, `--chunk_size`.
 
+If WhisperX has no default alignment model for the language, transcription retries once with `--no_align`. This runs transcription again and produces segment timestamps without word highlighting or line wrapping. Pass `--no_align` up front to skip the first attempt, or supply a custom `--align_model` to disable the fallback.
+
 #### 🌐 `--device sensevoice` — multilingual non-autoregressive, ~5x faster at comparable WER
 
 New isolated-env backend wrapping FunASR's `iic/SenseVoiceSmall` model. **Non-autoregressive** — ~5x faster than `whisper-large-v3` at comparable word-error rate. Multilingual out of the box (`auto`/`zh`/`en`/`yue`/`ja`/`ko`/`nospeech`), built-in `fsmn-vad`, emotion detection, and event-tag postprocessing. Speaker diarization via `cam++` is opt-in with `--diarize`. Models pull from ModelScope by default; pass `--hub hf` for HuggingFace.
