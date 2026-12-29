@@ -4,11 +4,11 @@ Runs the WhisperX backend.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import warnings
 from pathlib import Path
 from typing import Any
@@ -384,13 +384,16 @@ def _speaker_json_from_whisperx(json_data: dict[str, Any]) -> list[dict[str, Any
     return [chunk.to_json() for chunk in reduced]
 
 
-def _normalize_outputs(whisperx_output_dir: Path, output_dir: Path) -> None:
+def _normalize_outputs(whisperx_output_dir: Path, output_dir: Path, detected_language: str | None = None) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     json_file = _find_output_file(whisperx_output_dir, ".json")
     if json_file is None:
         raise FileNotFoundError(f"WhisperX did not produce a JSON output in {whisperx_output_dir}")
     json_data = json.loads(json_file.read_text(encoding="utf-8"))
+    # WhisperX 3.8.6 writes the initial alignment language (default: en) even after detection.
+    if detected_language:
+        json_data["language"] = detected_language
     _trim_text_fields(json_data)
 
     out_json = output_dir / "out.json"
@@ -423,6 +426,42 @@ def _normalize_outputs(whisperx_output_dir: Path, output_dir: Path) -> None:
         speaker_file.write_text(json.dumps(speaker_json, ensure_ascii=False, indent=2), encoding="utf-8")
     elif speaker_file.exists():
         speaker_file.unlink()
+
+
+def _run_cli(iso_env: Any, cmd: list[str], env: dict[str, str]) -> tuple[int, str | None, str | None]:
+    """Stream progress and recognize WhisperX's specific missing-model failure."""
+    proc = iso_env.open_proc(
+        cmd,
+        shell=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+    detected = missing = None
+    with proc.stdout as lines:
+        for line in lines:
+            sys.stderr.write(line)
+            if match := re.search(r"whisperx\.asr - INFO - Detected language: ([a-z]{2,3})\b", line):
+                detected = match.group(1)
+            if match := re.fullmatch(r"ValueError: No default align-model for language: ([a-z]{2,3})", line.strip()):
+                missing = match.group(1)
+    return proc.wait(), detected, missing
+
+
+def _without_alignment(args: list[str]) -> list[str]:
+    """Remove word formatting options that WhisperX rejects with --no_align."""
+    retry = ["--no_align"]
+    options = iter(args)
+    for flag in options:
+        if flag in {"--highlight_words", "--max_line_count", "--max_line_width"}:
+            next(options)
+        else:
+            retry.append(flag)
+            if flag not in _SUPPORTED_ACTION_FLAGS:
+                retry.append(next(options))
+    return retry
 
 
 def run_whisperx(  # pylint: disable=too-many-arguments
@@ -472,26 +511,18 @@ def run_whisperx(  # pylint: disable=too-many-arguments
                 cmd_list.extend(["--device", _default_device()])
         if hf_token:
             cmd_list.extend(["--hf_token", hf_token])
-        cmd_list.extend(passthrough_args)
+        cmd_list = [arg.strip() for arg in cmd_list if arg.strip()]
+        env["PYTHONUNBUFFERED"] = "1"
+        status, detected, missing = _run_cli(iso_env, cmd_list + passthrough_args, env)
+        if language:
+            detected = None
+        if status and missing and "--no_align" not in passthrough_args and "--align_model" not in passthrough_args:
+            warnings.warn(f"WhisperX has no default alignment model for {missing}. Retrying with segment timestamps only.")
+            if not language:
+                cmd_list.extend(["--language", missing])
+            status, _, _ = _run_cli(iso_env, cmd_list + _without_alignment(passthrough_args), env)
+            detected = missing
+        if status:
+            raise OSError(f"WhisperX failed with exit code {status}")
 
-        cmd_list = [str(item).strip() for item in cmd_list if str(item).strip()]
-        cmd = subprocess.list2cmdline(cmd_list)
-        sys.stderr.write(f"Running:\n  {cmd}\n")
-        proc = iso_env.open_proc(  # pylint: disable=consider-using-with
-            cmd_list,
-            shell=False,
-            universal_newlines=True,
-            encoding="utf-8",
-            env=env,
-        )
-        while True:
-            rtn = proc.poll()
-            if rtn is None:
-                time.sleep(0.25)
-                continue
-            if rtn != 0:
-                raise OSError(f"Failed to execute {cmd}\n")
-            break
-        proc.wait()
-
-        _normalize_outputs(whisperx_output_dir, output_dir)
+        _normalize_outputs(whisperx_output_dir, output_dir, detected)
