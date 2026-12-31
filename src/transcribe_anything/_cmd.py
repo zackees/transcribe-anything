@@ -18,10 +18,9 @@ from pathlib import Path
 from appdirs import user_cache_dir  # type: ignore
 
 from transcribe_anything.parse_whisper_options import parse_whisper_options
-from transcribe_anything.util import detect_macos_x86_unsupported
+from transcribe_anything.util import detect_macos_x86_unsupported, get_runtime_dir
 
 HERE = Path(os.path.abspath(os.path.dirname(__file__)))
-WHISPER_OPTIONS = HERE / "WHISPER_OPTIONS.json"
 
 os.environ["PYTHONIOENCODING"] = "utf-8"
 
@@ -86,17 +85,22 @@ def route_whisperx_args(args: argparse.Namespace, unknown: list[str]) -> None:
 
 
 def get_whisper_options() -> dict:
-    """Get whisper options."""
-    if not WHISPER_OPTIONS.exists():
+    """Get whisper options.
+
+    The parsed options are cached in the writable runtime cache directory, not next
+    to the installed source, which may be read-only (Nix store, OS packages, etc.).
+    """
+    whisper_options_path = get_runtime_dir() / "WHISPER_OPTIONS.json"
+    if not whisper_options_path.exists():
         whisper_options = parse_whisper_options()
-        WHISPER_OPTIONS.write_text(json.dumps(whisper_options, indent=4))
+        whisper_options_path.write_text(json.dumps(whisper_options, indent=4))
         return whisper_options
-    file_age = time.time() - os.path.getmtime(WHISPER_OPTIONS)
+    file_age = time.time() - os.path.getmtime(whisper_options_path)
     if file_age > 60 * 60 * 24 * 7:  # 1 week
         whisper_options = parse_whisper_options()
-        WHISPER_OPTIONS.write_text(json.dumps(whisper_options, indent=4))
+        whisper_options_path.write_text(json.dumps(whisper_options, indent=4))
         return whisper_options
-    return json.loads(WHISPER_OPTIONS.read_text())
+    return json.loads(whisper_options_path.read_text())
 
 
 def parse_arguments() -> argparse.Namespace:
